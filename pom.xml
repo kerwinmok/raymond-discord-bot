@@ -14,6 +14,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <jda.version>6.8.0</jda.version>
         <libdave.version>0.2.1</libdave.version>
+        <udpqueue.version>0.2.12</udpqueue.version>
         <lavaplayer.version>2.2.7</lavaplayer.version>
         <youtube.source.version>7e11ffa8e378047f92cf6f61306be769d3bddb80-SNAPSHOT</youtube.source.version>
         <slf4j.version>2.0.20</slf4j.version>
@@ -83,6 +84,46 @@
             <groupId>moe.kyokobot.libdave</groupId>
             <artifactId>natives-darwin</artifactId>
             <version>${libdave.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>udpqueue-api</artifactId>
+            <version>${udpqueue.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>dev.arbjerg</groupId>
+                    <artifactId>lava-common</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-api</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>udpqueue-native-win-x86-64</artifactId>
+            <version>${udpqueue.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>udpqueue-native-win-aarch64</artifactId>
+            <version>${udpqueue.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>udpqueue-native-linux-x86-64</artifactId>
+            <version>${udpqueue.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>udpqueue-native-linux-aarch64</artifactId>
+            <version>${udpqueue.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>udpqueue-native-darwin</artifactId>
+            <version>${udpqueue.version}</version>
         </dependency>
         <dependency>
             <groupId>dev.arbjerg</groupId>
