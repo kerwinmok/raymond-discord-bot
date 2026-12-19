@@ -35,7 +35,7 @@ In `BotListener`, I parse commands from guild messages only and ignore bot/self 
 
 ### Audio behavior
 
-In `PlayerManager`, I keep one `GuildMusicManager` per guild. This keeps queue and volume isolated per server while sharing one underlying LavaPlayer manager.
+In `PlayerManager`, I keep one `GuildMusicManager` per guild. This keeps queue and volume isolated per server while sharing one underlying LavaPlayer manager. Voice connections use JDA 6 with `libdave-jvm` to support Discord's mandatory DAVE end-to-end encryption (with bundled Windows, Linux, and macOS natives so Java 17+ works out of the box).
 
 ### Local control panel
 
@@ -43,7 +43,8 @@ In `WebControlServer`, I host a local-only HTTP server with endpoints for send/s
 
 ## Hard parts I worked through
 
-- Avoiding repeated voice reconnect flapping while Discord is still in connecting states.
+- Avoiding repeated voice reconnect loops by supporting Discord's DAVE E2EE protocol via JDA 6 + `libdave-jvm`, leaving channel regions untouched instead of overriding them mid-connect, and skipping duplicate open requests while already connecting.
+- Surfacing YouTube/audio load and playback errors in chat instead of letting tracks fail silently.
 - Building safe fallback flows in the web panel when channel IDs, volume, or runtime status are missing.
 - Keeping guild volume behavior bounded and predictable (`0` to `150`) across both chat commands and web form submissions.
 
