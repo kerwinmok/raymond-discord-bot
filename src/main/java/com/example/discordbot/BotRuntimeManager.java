@@ -1,10 +1,21 @@
 package com.example.discordbot;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.example.discordbot.audio.PlayerManager;
+
+import moe.kyokobot.libdave.NativeDaveFactory;
+import moe.kyokobot.libdave.jda.LDJDADaveSessionFactory;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
+import net.dv8tion.jda.api.audio.AudioModuleConfig;
+import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.requests.GatewayIntent;
 
 public class BotRuntimeManager {
+    private static final Logger log = LoggerFactory.getLogger(BotRuntimeManager.class);
+
     private final String token;
     private final Object lock;
 
@@ -15,6 +26,12 @@ public class BotRuntimeManager {
         this.lock = new Object();
     }
 
+    static AudioModuleConfig createAudioModuleConfig() {
+        NativeDaveFactory.ensureAvailable();
+        return new AudioModuleConfig()
+                .withDaveSessionFactory(new LDJDADaveSessionFactory(new NativeDaveFactory()));
+    }
+
     public String startBot() {
         synchronized (lock) {
             if (isOnlineUnsafe()) {
@@ -22,12 +39,14 @@ public class BotRuntimeManager {
             }
 
             try {
+                AudioModuleConfig audioConfig = createAudioModuleConfig();
                 JDA started = JDABuilder.createDefault(token)
                         .enableIntents(
                                 GatewayIntent.GUILD_MESSAGES,
                                 GatewayIntent.MESSAGE_CONTENT,
                                 GatewayIntent.GUILD_VOICE_STATES
                         )
+                        .setAudioModuleConfig(audioConfig)
                         .addEventListeners(new BotListener())
                         .build()
                         .awaitReady();
@@ -37,7 +56,8 @@ public class BotRuntimeManager {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return "Bot startup was interrupted.";
-            } catch (Exception e) {
+            } catch (Exception | UnsatisfiedLinkError e) {
+                log.error("Failed to start bot", e);
                 return "Failed to start bot: " + e.getMessage();
             }
         }
@@ -50,6 +70,15 @@ public class BotRuntimeManager {
                 this.jda = null;
                 return "Bot is already offline.";
             }
+
+            for (Guild guild : current.getGuilds()) {
+                try {
+                    guild.getAudioManager().closeAudioConnection();
+                } catch (Exception e) {
+                    log.debug("Failed to close audio connection for guild '{}': {}", guild.getName(), e.getMessage());
+                }
+            }
+            PlayerManager.getInstance().resetAll();
 
             current.shutdownNow();
             this.jda = null;
