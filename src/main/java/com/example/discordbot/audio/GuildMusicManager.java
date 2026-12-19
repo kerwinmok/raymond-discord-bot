@@ -19,4 +19,10 @@ public class GuildMusicManager {
     public AudioPlayerSendHandler getSendHandler() {
         return sendHandler;
     }
+
+    public void destroy() {
+        scheduler.clearQueue();
+        player.stopTrack();
+        player.destroy();
+    }
 }

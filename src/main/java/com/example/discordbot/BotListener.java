@@ -1,22 +1,42 @@
 package com.example.discordbot;
 
 import org.jetbrains.annotations.NotNull;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.example.discordbot.audio.PlayerManager;
 
 import net.dv8tion.jda.api.Permission;
-import net.dv8tion.jda.api.Region;
+import net.dv8tion.jda.api.audio.hooks.ConnectionListener;
 import net.dv8tion.jda.api.audio.hooks.ConnectionStatus;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.GuildVoiceState;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.channel.middleman.AudioChannel;
+import net.dv8tion.jda.api.events.guild.voice.GuildVoiceUpdateEvent;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
+import net.dv8tion.jda.api.managers.AudioManager;
 
 public class BotListener extends ListenerAdapter {
+    private static final Logger log = LoggerFactory.getLogger(BotListener.class);
     private static final String PREFIX = "!";
-    private static final Region PREFERRED_NA_REGION = Region.US_EAST;
+
+    @Override
+    public void onGuildVoiceUpdate(@NotNull GuildVoiceUpdateEvent event) {
+        if (event.getMember().getIdLong() != event.getJDA().getSelfUser().getIdLong()) {
+            return;
+        }
+
+        if (event.getChannelLeft() != null && event.getChannelJoined() == null) {
+            Guild guild = event.getGuild();
+            log.info("Disconnected from voice channel '{}' in guild '{}'; clearing queue.",
+                    event.getChannelLeft().getName(), guild.getName());
+            var musicManager = PlayerManager.getInstance().getGuildMusicManager(guild);
+            musicManager.scheduler.clearQueue();
+            musicManager.player.stopTrack();
+        }
+    }
 
     @Override
     public void onMessageReceived(@NotNull MessageReceivedEvent event) {
@@ -106,18 +126,48 @@ public class BotListener extends ListenerAdapter {
             return;
         }
 
-        var audioManager = guild.getAudioManager();
-        preferNorthAmericaRegion(voiceChannel);
+        if (!guild.getSelfMember().hasPermission(voiceChannel, Permission.VOICE_CONNECT, Permission.VOICE_SPEAK)) {
+            event.getChannel().sendMessage("I need Connect and Speak permissions in that voice channel.").queue();
+            return;
+        }
+
+        AudioManager audioManager = guild.getAudioManager();
+        var musicManager = PlayerManager.getInstance().getGuildMusicManager(guild);
+        audioManager.setSendingHandler(musicManager.getSendHandler());
+        audioManager.setSelfDeafened(true);
+        ensureConnectionListener(audioManager, guild);
+
         // Avoid reconnect flapping if already connected or already queued to connect.
         if (shouldOpenAudioConnection(audioManager, voiceChannel)) {
             audioManager.openAudioConnection(voiceChannel);
         }
-        audioManager.setSendingHandler(PlayerManager.getInstance().getGuildMusicManager(guild).getSendHandler());
 
         PlayerManager.getInstance().loadAndPlay(guild, event.getChannel(), url);
     }
 
-    private boolean shouldOpenAudioConnection(net.dv8tion.jda.api.managers.AudioManager audioManager, AudioChannel targetChannel) {
+    private void ensureConnectionListener(AudioManager audioManager, Guild guild) {
+        if (audioManager.getConnectionListener() != null) {
+            return;
+        }
+
+        audioManager.setConnectionListener(new ConnectionListener() {
+            @Override
+            public void onStatusChange(@NotNull ConnectionStatus status) {
+                String statusName = status.name();
+                if (statusName.startsWith("ERROR_") || statusName.startsWith("DISCONNECTED_")) {
+                    log.warn("Voice connection status in guild '{}': {}", guild.getName(), status);
+                } else if (status == ConnectionStatus.CONNECTED || status == ConnectionStatus.NOT_CONNECTED) {
+                    log.info("Voice connection status in guild '{}': {}", guild.getName(), status);
+                } else if (statusName.startsWith("CONNECTING_")) {
+                    log.debug("Voice connection status in guild '{}': {}", guild.getName(), status);
+                } else {
+                    log.info("Voice connection status in guild '{}': {}", guild.getName(), status);
+                }
+            }
+        });
+    }
+
+    boolean shouldOpenAudioConnection(AudioManager audioManager, AudioChannel targetChannel) {
         AudioChannel connectedChannel = audioManager.getConnectedChannel();
         if (isSameChannel(connectedChannel, targetChannel)) {
             return false;
@@ -139,32 +189,7 @@ public class BotListener extends ListenerAdapter {
         return first != null && second != null && first.getId().equals(second.getId());
     }
 
-    private void preferNorthAmericaRegion(AudioChannel voiceChannel) {
-        Region currentRegion = voiceChannel.getRegion();
-        if (isNorthAmericaRegion(currentRegion) || currentRegion == PREFERRED_NA_REGION) {
-            return;
-        }
-
-        voiceChannel.getManager()
-                .setRegion(PREFERRED_NA_REGION)
-                .queue(
-                        ignored -> { },
-                        error -> System.out.println("Could not set voice channel region to US East: " + error.getMessage())
-                );
-    }
-
-    private boolean isNorthAmericaRegion(Region region) {
-        return region == Region.US_EAST
-                || region == Region.US_CENTRAL
-                || region == Region.US_SOUTH
-                || region == Region.US_WEST
-                || region == Region.VIP_US_EAST
-                || region == Region.VIP_US_CENTRAL
-                || region == Region.VIP_US_SOUTH
-                || region == Region.VIP_US_WEST;
-    }
-
-    private String normalizePlayUrl(String rawUrl) {
+    String normalizePlayUrl(String rawUrl) {
         String value = rawUrl.trim();
         while (true) {
             String lower = value.toLowerCase();
@@ -194,7 +219,7 @@ public class BotListener extends ListenerAdapter {
         return value;
     }
 
-    private boolean looksLikeUrl(String value) {
+    boolean looksLikeUrl(String value) {
         String lower = value.toLowerCase();
         return lower.startsWith("http://") || lower.startsWith("https://");
     }
