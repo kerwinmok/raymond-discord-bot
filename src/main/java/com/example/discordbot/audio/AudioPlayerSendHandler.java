@@ -8,14 +8,17 @@ import com.sedmelluq.discord.lavaplayer.track.playback.MutableAudioFrame;
 import net.dv8tion.jda.api.audio.AudioSendHandler;
 
 public class AudioPlayerSendHandler implements AudioSendHandler {
-    // Adapts LavaPlayer output frames into JDA's voice send interface.
+    private static final int BUFFER_CAPACITY = 2048;
+
+    // Adapts LavaPlayer output frames into JDA's voice send interface using a direct buffer
+    // so JDA does not have to copy each 20ms frame before DAVE encryption.
     private final AudioPlayer audioPlayer;
     private final ByteBuffer buffer;
     private final MutableAudioFrame frame;
 
     public AudioPlayerSendHandler(AudioPlayer audioPlayer) {
         this.audioPlayer = audioPlayer;
-        this.buffer = ByteBuffer.allocate(2048);
+        this.buffer = ByteBuffer.allocateDirect(BUFFER_CAPACITY);
         this.frame = new MutableAudioFrame();
         this.frame.setBuffer(buffer);
     }
@@ -33,5 +36,9 @@ public class AudioPlayerSendHandler implements AudioSendHandler {
     @Override
     public boolean isOpus() {
         return true;
+    }
+
+    ByteBuffer getBuffer() {
+        return buffer;
     }
 }
