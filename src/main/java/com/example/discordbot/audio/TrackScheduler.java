@@ -5,6 +5,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +21,7 @@ import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 
 public class TrackScheduler extends AudioEventAdapter {
     private static final Logger log = LoggerFactory.getLogger(TrackScheduler.class);
+    public static final int MAX_CONSECUTIVE_TRACK_FAILURES = 3;
 
     public record TrackInfoView(
             String title,
@@ -34,6 +36,7 @@ public class TrackScheduler extends AudioEventAdapter {
 
     private final AudioPlayer player;
     private final BlockingQueue<AudioTrack> queue;
+    private final AtomicInteger consecutiveFailures;
     private volatile MessageChannel lastChannel;
     private volatile Runnable onIdleCallback;
     private volatile Runnable onTrackActiveCallback;
@@ -41,6 +44,7 @@ public class TrackScheduler extends AudioEventAdapter {
     public TrackScheduler(AudioPlayer player) {
         this.player = player;
         this.queue = new LinkedBlockingQueue<>();
+        this.consecutiveFailures = new AtomicInteger(0);
     }
 
     public void setNotificationChannel(MessageChannel channel) {
@@ -56,6 +60,7 @@ public class TrackScheduler extends AudioEventAdapter {
     }
 
     public void queue(AudioTrack track) {
+        consecutiveFailures.set(0);
         // Start immediately if idle (and clear any stale pause), otherwise preserve FIFO order.
         if (player.startTrack(track, true)) {
             player.setPaused(false);
@@ -107,6 +112,7 @@ public class TrackScheduler extends AudioEventAdapter {
     }
 
     public void clearQueue() {
+        consecutiveFailures.set(0);
         synchronized (queue) {
             queue.clear();
         }
@@ -190,11 +196,39 @@ public class TrackScheduler extends AudioEventAdapter {
 
     @Override
     public void onTrackStart(AudioPlayer player, AudioTrack track) {
+        AudioTrackInfo info = track != null ? track.getInfo() : null;
+        log.info("Started track '{}' (uri={})",
+                info != null ? info.title : "unknown track",
+                info != null ? info.uri : "n/a");
         notifyTrackActive();
     }
 
     @Override
     public void onTrackEnd(AudioPlayer player, AudioTrack track, AudioTrackEndReason endReason) {
+        AudioTrackInfo info = track != null ? track.getInfo() : null;
+        log.debug("Ended track '{}' (reason={})",
+                info != null ? info.title : "unknown track", endReason);
+
+        if (endReason == AudioTrackEndReason.FINISHED) {
+            consecutiveFailures.set(0);
+            skipTrack();
+            return;
+        }
+
+        if (endReason == AudioTrackEndReason.LOAD_FAILED) {
+            int failures = consecutiveFailures.incrementAndGet();
+            if (failures >= MAX_CONSECUTIVE_TRACK_FAILURES) {
+                log.error("Stopping playback after {} consecutive track load failures.", failures);
+                clearQueue();
+                notifyChannel("Stopped playback after " + MAX_CONSECUTIVE_TRACK_FAILURES
+                        + " consecutive track failures. Check the link/source or bot logs.");
+                notifyIdle();
+                return;
+            }
+            skipTrack();
+            return;
+        }
+
         if (endReason.mayStartNext) {
             skipTrack();
         }
@@ -202,17 +236,48 @@ public class TrackScheduler extends AudioEventAdapter {
 
     @Override
     public void onTrackException(AudioPlayer player, AudioTrack track, FriendlyException exception) {
-        String title = track != null && track.getInfo() != null ? track.getInfo().title : "unknown track";
-        log.error("Playback error for '{}' (severity={}): {}", title, exception.severity, exception.getMessage(), exception);
+        AudioTrackInfo info = track != null ? track.getInfo() : null;
+        String title = info != null && info.title != null ? info.title : "unknown track";
+        String uri = info != null && info.uri != null ? info.uri : "n/a";
+        log.error("Playback error for '{}' (uri={}, severity={}): {}",
+                title, uri, exception.severity, exception.getMessage(), exception);
         notifyChannel("Playback error for **" + title + "**: " + exception.getMessage());
     }
 
     @Override
     public void onTrackStuck(AudioPlayer player, AudioTrack track, long thresholdMs) {
-        String title = track != null && track.getInfo() != null ? track.getInfo().title : "unknown track";
-        log.warn("Track '{}' got stuck for {} ms; skipping.", title, thresholdMs);
+        AudioTrackInfo info = track != null ? track.getInfo() : null;
+        String title = info != null && info.title != null ? info.title : "unknown track";
+        int failures = consecutiveFailures.incrementAndGet();
+        if (failures >= MAX_CONSECUTIVE_TRACK_FAILURES) {
+            log.error("Track '{}' got stuck for {} ms ({} consecutive failures); stopping queue.",
+                    title, thresholdMs, failures);
+            clearQueue();
+            player.startTrack(null, false);
+            notifyChannel("Stopped playback after " + MAX_CONSECUTIVE_TRACK_FAILURES
+                    + " consecutive stuck/failed tracks. Check the link/source or bot logs.");
+            notifyIdle();
+            return;
+        }
+
+        log.warn("Track '{}' got stuck for {} ms (failure {}/{}); skipping.",
+                title, thresholdMs, failures, MAX_CONSECUTIVE_TRACK_FAILURES);
         notifyChannel("Track **" + title + "** got stuck; skipping to the next track.");
         skipTrack();
+    }
+
+    public int getConsecutiveFailures() {
+        return consecutiveFailures.get();
+    }
+
+    public void notifyChannel(String message) {
+        MessageChannel channel = this.lastChannel;
+        if (channel != null) {
+            channel.sendMessage(message).queue(
+                    ignored -> { },
+                    error -> log.debug("Could not send playback notification: {}", error.getMessage())
+            );
+        }
     }
 
     private void notifyIdle() {
@@ -226,16 +291,6 @@ public class TrackScheduler extends AudioEventAdapter {
         Runnable callback = this.onTrackActiveCallback;
         if (callback != null) {
             callback.run();
-        }
-    }
-
-    private void notifyChannel(String message) {
-        MessageChannel channel = this.lastChannel;
-        if (channel != null) {
-            channel.sendMessage(message).queue(
-                    ignored -> { },
-                    error -> log.debug("Could not send playback notification: {}", error.getMessage())
-            );
         }
     }
 }

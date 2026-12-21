@@ -47,7 +47,7 @@ public class PlayerManager {
     public static final int DEFAULT_VOLUME = 100;
 
     public static final int FRAME_BUFFER_DURATION_MS = 1000;
-    public static final long TRACK_STUCK_THRESHOLD_MS = 5000L;
+    public static final long TRACK_STUCK_THRESHOLD_MS = 10_000L;
     public static final int ITEM_LOADER_THREADS = 4;
     public static final int HTTP_CONNECT_TIMEOUT_MS = 5000;
     public static final int HTTP_SOCKET_TIMEOUT_MS = 10000;
@@ -109,8 +109,8 @@ public class PlayerManager {
 
         this.musicManagers = new ConcurrentHashMap<>();
         AtomicInteger threadCount = new AtomicInteger();
-        this.idleScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "voice-idle-timer-" + threadCount.incrementAndGet());
+        this.idleScheduler = Executors.newScheduledThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "voice-lifecycle-" + threadCount.incrementAndGet());
             thread.setDaemon(true);
             return thread;
         });
@@ -170,6 +170,54 @@ public class PlayerManager {
             created.player.setVolume(DEFAULT_VOLUME);
             created.scheduler.setOnIdleCallback(() -> scheduleIdleDisconnect(guild, created, IDLE_DISCONNECT_SECONDS));
             created.scheduler.setOnTrackActiveCallback(created::cancelScheduledDisconnect);
+            VoiceConnectionGuard guard = new VoiceConnectionGuard(guild.getName(), idleScheduler, new VoiceConnectionGuard.Actions() {
+                @Override
+                public void openConnection(AudioChannel channel) {
+                    AudioManager am = guild.getAudioManager();
+                    am.setAutoReconnect(false);
+                    am.setConnectTimeout(VoiceConnectionGuard.CONNECT_TIMEOUT_MS);
+                    am.setSendingHandler(created.getSendHandler());
+                    if (!am.isSelfDeafened()) {
+                        am.setSelfDeafened(true);
+                    }
+                    am.openAudioConnection(channel);
+                }
+
+                @Override
+                public void closeConnection() {
+                    guild.getAudioManager().closeAudioConnection();
+                }
+
+                @Override
+                public void pausePlaybackForReconnect() {
+                    if (created.player.getPlayingTrack() != null && !created.player.isPaused()) {
+                        created.player.setPaused(true);
+                    }
+                }
+
+                @Override
+                public void resumePlaybackAfterReconnect() {
+                    if (created.player.getPlayingTrack() != null && created.player.isPaused()) {
+                        created.player.setPaused(false);
+                    }
+                }
+
+                @Override
+                public void stopAndClearPlayback() {
+                    created.stopAndClear();
+                }
+
+                @Override
+                public void notifyTextChannel(String message) {
+                    created.scheduler.notifyChannel(message);
+                }
+
+                @Override
+                public void updateVoicePing(long pingMs) {
+                    created.setVoicePingMs(pingMs);
+                }
+            });
+            created.setVoiceGuard(guard);
             return created;
         });
 
@@ -192,20 +240,65 @@ public class PlayerManager {
     }
 
     public String connectToVoiceChannel(Guild guild, AudioChannel voiceChannel) {
+        return connectToVoiceChannel(guild, voiceChannel, null);
+    }
+
+    public String connectToVoiceChannel(Guild guild, AudioChannel voiceChannel, @Nullable MessageChannel notificationChannel) {
         if (!guild.getSelfMember().hasPermission(voiceChannel, Permission.VOICE_CONNECT, Permission.VOICE_SPEAK)) {
             return "I need Connect and Speak permissions in that voice channel.";
         }
 
         AudioManager audioManager = guild.getAudioManager();
         GuildMusicManager musicManager = getGuildMusicManager(guild);
+        if (notificationChannel != null) {
+            musicManager.scheduler.setNotificationChannel(notificationChannel);
+        }
         audioManager.setSendingHandler(musicManager.getSendHandler());
-        audioManager.setSelfDeafened(true);
+        // Disable JDA's unbounded auto-reconnect so VoiceConnectionGuard enforces retry limits and backoff.
+        audioManager.setAutoReconnect(false);
+        audioManager.setConnectTimeout(VoiceConnectionGuard.CONNECT_TIMEOUT_MS);
+        if (!audioManager.isSelfDeafened()) {
+            audioManager.setSelfDeafened(true);
+        }
         ensureConnectionListener(audioManager, guild, musicManager);
 
         if (shouldOpenAudioConnection(audioManager, voiceChannel)) {
+            VoiceConnectionGuard guard = musicManager.getVoiceGuard();
+            if (guard != null) {
+                guard.beginUserConnect(voiceChannel);
+            }
+            log.info("Opening voice connection in guild '{}' to channel '{}'.", guild.getName(), voiceChannel.getName());
             audioManager.openAudioConnection(voiceChannel);
         }
         return null;
+    }
+
+    public void disconnectFromVoice(Guild guild) {
+        GuildMusicManager musicManager = musicManagers.get(guild.getIdLong());
+        if (musicManager != null) {
+            VoiceConnectionGuard guard = musicManager.getVoiceGuard();
+            if (guard != null) {
+                guard.onIntentionalDisconnect();
+            }
+            musicManager.stopAndClear();
+        }
+        guild.getAudioManager().closeAudioConnection();
+    }
+
+    public void handleSelfVoiceChannelLeft(Guild guild, AudioChannel leftChannel) {
+        GuildMusicManager musicManager = musicManagers.get(guild.getIdLong());
+        if (musicManager == null) {
+            return;
+        }
+        VoiceConnectionGuard guard = musicManager.getVoiceGuard();
+        if (guard != null && !guard.onSelfVoiceChannelLeft()) {
+            log.info("Transient voice leave from '{}' in guild '{}' while reconnect is pending; keeping queue.",
+                    leftChannel.getName(), guild.getName());
+            return;
+        }
+        log.info("Disconnected from voice channel '{}' in guild '{}'; clearing queue.",
+                leftChannel.getName(), guild.getName());
+        musicManager.stopAndClear();
     }
 
     public CompletableFuture<LoadOutcome> loadAndPlay(Guild guild, @Nullable MessageChannel channel, String rawInput) {
@@ -232,6 +325,7 @@ public class PlayerManager {
             public void trackLoaded(AudioTrack track) {
                 musicManager.scheduler.queue(track);
                 TrackScheduler.TrackInfoView view = TrackScheduler.toView(track, 0L);
+                log.info("Queued track '{}' in guild '{}' (source={}).", view.title(), guild.getName(), identifier);
                 String message = QUEUED_MESSAGE_PREFIX + view.title() + "**";
                 sendIfPresent(channel, message);
                 result.complete(new LoadOutcome(true, "Queued: " + view.title(), view, 1));
@@ -241,6 +335,7 @@ public class PlayerManager {
             public void playlistLoaded(AudioPlaylist playlist) {
                 List<AudioTrack> tracks = playlist.getTracks();
                 if (tracks == null || tracks.isEmpty()) {
+                    log.warn("No tracks found for '{}' in guild '{}'.", identifier, guild.getName());
                     String message = "Nothing found for that query.";
                     sendIfPresent(channel, message);
                     result.complete(new LoadOutcome(false, message, null, 0));
@@ -251,6 +346,7 @@ public class PlayerManager {
                     AudioTrack track = tracks.get(0);
                     musicManager.scheduler.queue(track);
                     TrackScheduler.TrackInfoView view = TrackScheduler.toView(track, 0L);
+                    log.info("Queued search result '{}' in guild '{}' (query={}).", view.title(), guild.getName(), identifier);
                     sendIfPresent(channel, QUEUED_MESSAGE_PREFIX + view.title() + "**");
                     result.complete(new LoadOutcome(true, "Queued: " + view.title(), view, 1));
                     return;
@@ -260,6 +356,7 @@ public class PlayerManager {
                 if (selected != null) {
                     musicManager.scheduler.queue(selected);
                     TrackScheduler.TrackInfoView view = TrackScheduler.toView(selected, 0L);
+                    log.info("Queued selected playlist track '{}' in guild '{}' (source={}).", view.title(), guild.getName(), identifier);
                     sendIfPresent(channel, QUEUED_MESSAGE_PREFIX + view.title() + "**");
                     result.complete(new LoadOutcome(true, "Queued: " + view.title(), view, 1));
                     return;
@@ -271,12 +368,14 @@ public class PlayerManager {
                 }
                 String playlistName = playlist.getName() != null ? playlist.getName() : "playlist";
                 TrackScheduler.TrackInfoView firstView = TrackScheduler.toView(tracks.get(0), 0L);
+                log.info("Queued {} tracks from playlist '{}' in guild '{}'.", count, playlistName, guild.getName());
                 sendIfPresent(channel, "Queued **" + count + "** tracks from **" + playlistName + "**.");
                 result.complete(new LoadOutcome(true, "Queued " + count + " tracks from " + playlistName, firstView, count));
             }
 
             @Override
             public void noMatches() {
+                log.warn("No matches for '{}' in guild '{}'.", identifier, guild.getName());
                 String message = "Nothing found for that query.";
                 sendIfPresent(channel, message);
                 result.complete(new LoadOutcome(false, message, null, 0));
@@ -284,8 +383,9 @@ public class PlayerManager {
 
             @Override
             public void loadFailed(FriendlyException exception) {
-                log.error("Failed to load '{}' (severity={}): {}",
-                        identifier, exception.severity, exception.getMessage(), exception);
+                String rootCause = exception.getCause() != null ? exception.getCause().getMessage() : "none";
+                log.error("Failed to load '{}' in guild '{}' (severity={}, cause={}): {}",
+                        identifier, guild.getName(), exception.severity, rootCause, exception.getMessage(), exception);
                 String message = "Could not load track: " + exception.getMessage();
                 sendIfPresent(channel, message);
                 result.complete(new LoadOutcome(false, message, null, 0));
@@ -303,8 +403,7 @@ public class PlayerManager {
             AudioManager audioManager = guild.getAudioManager();
             if (audioManager.isConnected()) {
                 log.info("No listeners left in voice channel for guild '{}'; disconnecting.", guild.getName());
-                musicManager.stopAndClear();
-                audioManager.closeAudioConnection();
+                disconnectFromVoice(guild);
             }
         });
     }
@@ -324,8 +423,7 @@ public class PlayerManager {
             AudioManager audioManager = guild.getAudioManager();
             if (audioManager.isConnected() && musicManager.player.getPlayingTrack() == null) {
                 log.info("Idle timeout reached in guild '{}'; disconnecting from voice.", guild.getName());
-                musicManager.stopAndClear();
-                audioManager.closeAudioConnection();
+                disconnectFromVoice(guild);
             }
         });
     }
@@ -343,22 +441,14 @@ public class PlayerManager {
 
             @Override
             public void onStatusChange(ConnectionStatus status) {
-                String statusName = status.name();
-                if (statusName.startsWith("ERROR_") || statusName.startsWith("DISCONNECTED_")) {
-                    musicManager.setVoicePingMs(-1L);
-                    log.warn("Voice connection status in guild '{}': {}", guild.getName(), status);
-                } else if (status == ConnectionStatus.CONNECTED) {
-                    log.info("Voice connection status in guild '{}': {}", guild.getName(), status);
-                    if (musicManager.player.getPlayingTrack() != null) {
-                        musicManager.cancelScheduledDisconnect();
-                    }
-                } else if (status == ConnectionStatus.NOT_CONNECTED) {
-                    musicManager.setVoicePingMs(-1L);
-                    log.info("Voice connection status in guild '{}': {}", guild.getName(), status);
-                } else if (statusName.startsWith("CONNECTING_")) {
-                    log.debug("Voice connection status in guild '{}': {}", guild.getName(), status);
+                VoiceConnectionGuard guard = musicManager.getVoiceGuard();
+                if (guard != null) {
+                    guard.onStatusChange(status);
                 } else {
                     log.info("Voice connection status in guild '{}': {}", guild.getName(), status);
+                }
+                if (status == ConnectionStatus.CONNECTED && musicManager.player.getPlayingTrack() != null) {
+                    musicManager.cancelScheduledDisconnect();
                 }
             }
         });

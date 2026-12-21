@@ -16,6 +16,7 @@ public class GuildMusicManager {
     private final AudioPlayerSendHandler sendHandler;
     private final AtomicReference<ScheduledFuture<?>> disconnectTask;
     private final AtomicLong voicePingMs;
+    private volatile VoiceConnectionGuard voiceGuard;
 
     public GuildMusicManager(AudioPlayerManager manager) {
         this.player = manager.createPlayer();
@@ -28,6 +29,14 @@ public class GuildMusicManager {
 
     public AudioPlayerSendHandler getSendHandler() {
         return sendHandler;
+    }
+
+    public VoiceConnectionGuard getVoiceGuard() {
+        return voiceGuard;
+    }
+
+    public void setVoiceGuard(VoiceConnectionGuard voiceGuard) {
+        this.voiceGuard = voiceGuard;
     }
 
     public long getVoicePingMs() {
@@ -60,12 +69,17 @@ public class GuildMusicManager {
     public void stopAndClear() {
         cancelScheduledDisconnect();
         voicePingMs.set(-1L);
+        sendHandler.resetSilenceState();
         scheduler.clearQueue();
         player.stopTrack();
         player.setPaused(false);
     }
 
     public void destroy() {
+        VoiceConnectionGuard guard = this.voiceGuard;
+        if (guard != null) {
+            guard.onIntentionalDisconnect();
+        }
         stopAndClear();
         player.destroy();
     }

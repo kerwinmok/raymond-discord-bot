@@ -221,6 +221,15 @@ public class WebControlServer {
             map.put("connectedVoiceChannelName", connected != null ? connected.getName() : null);
             GuildMusicManager musicManager = PlayerManager.getInstance().getGuildMusicManagerIfPresent(guild.getIdLong());
             map.put("voicePing", connected != null && musicManager != null ? musicManager.getVoicePingMs() : -1L);
+            if (musicManager != null && musicManager.getVoiceGuard() != null) {
+                map.put("voiceStatus", musicManager.getVoiceGuard().getLastStatus().name());
+                map.put("voiceReconnectAttempts", musicManager.getVoiceGuard().getConsecutiveFailures());
+                map.put("lastVoiceError", musicManager.getVoiceGuard().getLastError());
+            } else {
+                map.put("voiceStatus", audioManager.getConnectionStatus().name());
+                map.put("voiceReconnectAttempts", 0);
+                map.put("lastVoiceError", null);
+            }
             if (musicManager != null) {
                 map.put("volume", musicManager.player.getVolume());
                 map.put("paused", musicManager.scheduler.isPaused());
@@ -474,11 +483,7 @@ public class WebControlServer {
                 return;
             }
 
-            GuildMusicManager musicManager = PlayerManager.getInstance().getGuildMusicManagerIfPresent(guild.getIdLong());
-            if (musicManager != null) {
-                musicManager.stopAndClear();
-            }
-            guild.getAudioManager().closeAudioConnection();
+            PlayerManager.getInstance().disconnectFromVoice(guild);
             sendJson(exchange, 200, Map.of("ok", true, "message", "Stopped playback and left voice."));
         }
     }

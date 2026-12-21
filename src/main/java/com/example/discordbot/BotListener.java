@@ -32,12 +32,7 @@ public class BotListener extends ListenerAdapter {
 
         if (event.getMember().getIdLong() == selfId) {
             if (event.getChannelLeft() != null && event.getChannelJoined() == null) {
-                log.info("Disconnected from voice channel '{}' in guild '{}'; clearing queue.",
-                        event.getChannelLeft().getName(), guild.getName());
-                GuildMusicManager musicManager = PlayerManager.getInstance().getGuildMusicManagerIfPresent(guild.getIdLong());
-                if (musicManager != null) {
-                    musicManager.stopAndClear();
-                }
+                PlayerManager.getInstance().handleSelfVoiceChannelLeft(guild, event.getChannelLeft());
             } else if (event.getChannelJoined() != null) {
                 checkAloneState(guild, event.getChannelJoined());
             }
@@ -166,7 +161,7 @@ public class BotListener extends ListenerAdapter {
         }
 
         Guild guild = event.getGuild();
-        String connectError = PlayerManager.getInstance().connectToVoiceChannel(guild, voiceChannel);
+        String connectError = PlayerManager.getInstance().connectToVoiceChannel(guild, voiceChannel, event.getChannel());
         if (connectError != null) {
             event.getChannel().sendMessage(connectError).queue();
             return;
@@ -197,12 +192,7 @@ public class BotListener extends ListenerAdapter {
     }
 
     private void handleStop(MessageReceivedEvent event) {
-        Guild guild = event.getGuild();
-        GuildMusicManager musicManager = PlayerManager.getInstance().getGuildMusicManagerIfPresent(guild.getIdLong());
-        if (musicManager != null) {
-            musicManager.stopAndClear();
-        }
-        guild.getAudioManager().closeAudioConnection();
+        PlayerManager.getInstance().disconnectFromVoice(event.getGuild());
         event.getChannel().sendMessage("Stopped playback and cleared the queue.").queue();
     }
 

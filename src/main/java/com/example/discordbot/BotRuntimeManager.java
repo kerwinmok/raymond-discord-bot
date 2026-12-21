@@ -148,7 +148,7 @@ public class BotRuntimeManager {
 
             for (Guild guild : current.getGuilds()) {
                 try {
-                    guild.getAudioManager().closeAudioConnection();
+                    PlayerManager.getInstance().disconnectFromVoice(guild);
                 } catch (Exception e) {
                     log.debug("Failed to close audio connection for guild '{}': {}", guild.getName(), e.getMessage());
                 }
