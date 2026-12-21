@@ -14,7 +14,7 @@ public class BotMain {
 
         PlayerManager.configure(config);
 
-        BotRuntimeManager runtimeManager = new BotRuntimeManager(token);
+        BotRuntimeManager runtimeManager = new BotRuntimeManager(config);
         WebControlServer webServer = new WebControlServer(runtimeManager, config);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

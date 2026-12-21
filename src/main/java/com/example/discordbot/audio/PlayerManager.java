@@ -159,6 +159,11 @@ public class PlayerManager {
         return musicManagers.get(guildId);
     }
 
+    public AudioPlayerSendHandler getSendHandlerIfPresent(long guildId) {
+        GuildMusicManager manager = musicManagers.get(guildId);
+        return manager != null ? manager.getSendHandler() : null;
+    }
+
     public GuildMusicManager getGuildMusicManager(Guild guild) {
         GuildMusicManager guildMusicManager = musicManagers.computeIfAbsent(guild.getIdLong(), id -> {
             GuildMusicManager created = new GuildMusicManager(audioPlayerManager);

@@ -20,6 +20,7 @@ public final class BotConfig {
     private final String youtubeRefreshToken;
     private final String youtubePoToken;
     private final String youtubeVisitorData;
+    private final boolean disableNativeUdp;
 
     public BotConfig(
             String token,
@@ -31,6 +32,20 @@ public final class BotConfig {
             String youtubePoToken,
             String youtubeVisitorData
     ) {
+        this(token, webPort, defaultChannelId, webKey, autoStart, youtubeRefreshToken, youtubePoToken, youtubeVisitorData, false);
+    }
+
+    public BotConfig(
+            String token,
+            int webPort,
+            Long defaultChannelId,
+            String webKey,
+            boolean autoStart,
+            String youtubeRefreshToken,
+            String youtubePoToken,
+            String youtubeVisitorData,
+            boolean disableNativeUdp
+    ) {
         this.token = blankToNull(token);
         this.webPort = webPort >= 0 && webPort <= 65535 ? webPort : DEFAULT_WEB_PORT;
         this.defaultChannelId = defaultChannelId;
@@ -39,6 +54,7 @@ public final class BotConfig {
         this.youtubeRefreshToken = blankToNull(youtubeRefreshToken);
         this.youtubePoToken = blankToNull(youtubePoToken);
         this.youtubeVisitorData = blankToNull(youtubeVisitorData);
+        this.disableNativeUdp = disableNativeUdp;
     }
 
     public static BotConfig load() {
@@ -63,8 +79,9 @@ public final class BotConfig {
         String refreshToken = lookup(env, dotEnv, "YOUTUBE_REFRESH_TOKEN");
         String poToken = lookup(env, dotEnv, "YOUTUBE_PO_TOKEN");
         String visitorData = lookup(env, dotEnv, "YOUTUBE_VISITOR_DATA");
+        boolean disableNativeUdp = parseBoolean(lookup(env, dotEnv, "BOT_DISABLE_NATIVE_UDP"));
 
-        return new BotConfig(token, webPort, defaultChannelId, webKey, autoStart, refreshToken, poToken, visitorData);
+        return new BotConfig(token, webPort, defaultChannelId, webKey, autoStart, refreshToken, poToken, visitorData, disableNativeUdp);
     }
 
     static Map<String, String> parseDotEnv(List<String> lines) {
@@ -207,5 +224,9 @@ public final class BotConfig {
 
     public String getYoutubeVisitorData() {
         return youtubeVisitorData;
+    }
+
+    public boolean isDisableNativeUdp() {
+        return disableNativeUdp;
     }
 }

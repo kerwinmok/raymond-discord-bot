@@ -1,8 +1,11 @@
 package com.example.discordbot;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.example.discordbot.audio.GuardedAudioSendFactory;
 import com.example.discordbot.audio.PlayerManager;
 import com.sedmelluq.discord.lavaplayer.jdaudp.NativeAudioSendFactory;
 import com.sedmelluq.discord.lavaplayer.udpqueue.natives.UdpQueueManagerLibrary;
@@ -19,9 +22,12 @@ import net.dv8tion.jda.api.requests.GatewayIntent;
 
 public class BotRuntimeManager {
     private static final Logger log = LoggerFactory.getLogger(BotRuntimeManager.class);
+    private static final Logger daveLog = LoggerFactory.getLogger("moe.kyokobot.libdave.native");
+    private static final AtomicBoolean DAVE_LOG_SINK_INSTALLED = new AtomicBoolean(false);
     public static final int NATIVE_UDP_BUFFER_MS = 200;
 
     private final String token;
+    private final boolean disableNativeUdp;
     private final Object lock;
 
     private volatile JDA jda;
@@ -29,23 +35,67 @@ public class BotRuntimeManager {
     private volatile boolean nativeUdpQueueActive;
 
     public BotRuntimeManager(String token) {
+        this(token, false);
+    }
+
+    public BotRuntimeManager(BotConfig config) {
+        this(config.getToken(), config.isDisableNativeUdp());
+    }
+
+    private BotRuntimeManager(String token, boolean disableNativeUdp) {
         this.token = token;
+        this.disableNativeUdp = disableNativeUdp;
         this.lock = new Object();
     }
 
     static IAudioSendFactory createAudioSendFactory() {
+        return createAudioSendFactory(false);
+    }
+
+    static IAudioSendFactory createAudioSendFactory(boolean disableNativeUdp) {
+        IAudioSendFactory rawFactory;
+        if (disableNativeUdp) {
+            log.info("BOT_DISABLE_NATIVE_UDP is enabled; using DefaultSendFactory.");
+            rawFactory = new DefaultSendFactory();
+        } else {
+            try {
+                UdpQueueManagerLibrary.getInstance();
+                rawFactory = new NativeAudioSendFactory(NATIVE_UDP_BUFFER_MS);
+            } catch (Throwable t) {
+                log.warn("Native udpqueue send system unavailable ({}); falling back to DefaultSendFactory.", t.getMessage());
+                rawFactory = new DefaultSendFactory();
+            }
+        }
+        return new GuardedAudioSendFactory(rawFactory);
+    }
+
+    static void installDaveLogSinkOnce() {
+        if (!DAVE_LOG_SINK_INSTALLED.compareAndSet(false, true)) {
+            return;
+        }
         try {
-            UdpQueueManagerLibrary.getInstance();
-            return new NativeAudioSendFactory(NATIVE_UDP_BUFFER_MS);
+            NativeDaveFactory.setLogSink((severity, file, line, message) -> {
+                switch (severity) {
+                    case 3 -> daveLog.error("{}:{} {}", file, line, message);
+                    case 2 -> daveLog.warn("{}:{} {}", file, line, message);
+                    case 1 -> daveLog.debug("{}:{} {}", file, line, message);
+                    default -> daveLog.trace("{}:{} {}", file, line, message);
+                }
+            });
+            log.debug("Installed native libdave log sink.");
         } catch (Throwable t) {
-            log.warn("Native udpqueue send system unavailable ({}); falling back to DefaultSendFactory.", t.getMessage());
-            return new DefaultSendFactory();
+            log.warn("Could not install native libdave log sink: {}", t.getMessage());
         }
     }
 
     static AudioModuleConfig createAudioModuleConfig() {
+        return createAudioModuleConfig(false);
+    }
+
+    static AudioModuleConfig createAudioModuleConfig(boolean disableNativeUdp) {
         NativeDaveFactory.ensureAvailable();
-        IAudioSendFactory sendFactory = createAudioSendFactory();
+        installDaveLogSinkOnce();
+        IAudioSendFactory sendFactory = createAudioSendFactory(disableNativeUdp);
         return new AudioModuleConfig()
                 .withDaveSessionFactory(new LDJDADaveSessionFactory(new NativeDaveFactory()))
                 .withAudioSendFactory(sendFactory);
@@ -58,9 +108,10 @@ public class BotRuntimeManager {
             }
 
             try {
-                AudioModuleConfig audioConfig = createAudioModuleConfig();
+                AudioModuleConfig audioConfig = createAudioModuleConfig(disableNativeUdp);
                 this.daveEnabled = true;
-                this.nativeUdpQueueActive = audioConfig.getAudioSendFactory() instanceof NativeAudioSendFactory;
+                this.nativeUdpQueueActive = audioConfig.getAudioSendFactory() instanceof GuardedAudioSendFactory guarded
+                        && guarded.getDelegate() instanceof NativeAudioSendFactory;
 
                 JDA started = JDABuilder.createDefault(token)
                         .enableIntents(
