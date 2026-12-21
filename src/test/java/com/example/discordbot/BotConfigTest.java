@@ -72,5 +72,9 @@ class BotConfigTest {
 
         BotConfig badPort = new BotConfig("tok", 99999, null, null, false, null, null, null);
         assertEquals(BotConfig.DEFAULT_WEB_PORT, badPort.getWebPort());
+        assertFalse(badPort.isDisableNativeUdp());
+
+        BotConfig nativeDisabled = BotConfig.fromMaps(Map.of("BOT_DISABLE_NATIVE_UDP", "true"), Map.of());
+        assertTrue(nativeDisabled.isDisableNativeUdp());
     }
 }

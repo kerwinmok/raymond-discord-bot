@@ -156,6 +156,56 @@ class BotListenerAndSchedulerTest {
         assertEquals("1:02:03", TrackScheduler.formatDuration(3_723_000, false));
     }
 
+    @Test
+    void schedulerStopsAfterConsecutiveLoadFailuresAndResetsOnFinished() {
+        AtomicBoolean paused = new AtomicBoolean(false);
+        AtomicReference<AudioTrack> current = new AtomicReference<>();
+        List<AudioTrack> started = new ArrayList<>();
+        List<String> sentMessages = new ArrayList<>();
+        AtomicInteger idleCalls = new AtomicInteger();
+
+        AudioPlayer player = proxyPlayer(paused, current, started);
+        TrackScheduler scheduler = new TrackScheduler(player);
+        scheduler.setNotificationChannel(proxyMessageChannel(sentMessages));
+        scheduler.setOnIdleCallback(idleCalls::incrementAndGet);
+
+        AudioTrack t1 = proxyTrack("Bad 1");
+        AudioTrack t2 = proxyTrack("Bad 2");
+        AudioTrack t3 = proxyTrack("Bad 3");
+        AudioTrack t4 = proxyTrack("Queued After");
+
+        scheduler.queue(t1);
+        scheduler.queue(t2);
+        scheduler.queue(t3);
+        scheduler.queue(t4);
+
+        scheduler.onTrackEnd(player, t1, AudioTrackEndReason.LOAD_FAILED);
+        assertEquals(1, scheduler.getConsecutiveFailures());
+        assertSame(t2, current.get());
+
+        // A finished track resets the failure streak.
+        scheduler.onTrackEnd(player, t2, AudioTrackEndReason.FINISHED);
+        assertEquals(0, scheduler.getConsecutiveFailures());
+        assertSame(t3, current.get());
+
+        // Now queue two more so 3 consecutive LOAD_FAILED events trip the breaker.
+        AudioTrack t5 = proxyTrack("Bad 4");
+        AudioTrack t6 = proxyTrack("Should Stay Unplayed");
+        scheduler.queue(t5);
+        scheduler.queue(t6);
+
+        scheduler.onTrackEnd(player, t3, AudioTrackEndReason.LOAD_FAILED);
+        assertEquals(1, scheduler.getConsecutiveFailures());
+        scheduler.onTrackEnd(player, t4, AudioTrackEndReason.LOAD_FAILED);
+        assertEquals(2, scheduler.getConsecutiveFailures());
+        scheduler.onTrackEnd(player, t5, AudioTrackEndReason.LOAD_FAILED);
+
+        assertEquals(0, scheduler.getConsecutiveFailures(), "clearQueue resets failure counter");
+        assertTrue(scheduler.getQueueSnapshot().isEmpty(), "Queue must be cleared when breaker trips");
+        assertEquals(1, idleCalls.get());
+        assertTrue(sentMessages.stream().anyMatch(m -> m.contains("consecutive track failures")));
+    }
+
     private AudioPlayer proxyPlayer(AtomicBoolean paused, AtomicReference<AudioTrack> current, List<AudioTrack> started) {
         return (AudioPlayer) Proxy.newProxyInstance(
                 AudioPlayer.class.getClassLoader(),
