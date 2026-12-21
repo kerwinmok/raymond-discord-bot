@@ -1,0 +1,6 @@
+Drop optional live Discord screenshots here:
+
+- discord-playback.png (recommended: 760–1000 px wide)
+  Shows the bot connected in a Discord voice channel with !play, !np, or !queue
+  output visible in text chat. Once added, uncomment the <img> tag inside the
+  Screenshots section of README.md.
